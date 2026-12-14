@@ -1,6 +1,6 @@
 import type { LlmProvider } from "./types";
 
-export const GROQ_DEFAULT_MODEL = "llama-3.1-8b-instant";
+export const GROQ_DEFAULT_MODEL = "openai/gpt-oss-20b";
 
 export const groq: LlmProvider = {
   name: "groq",
