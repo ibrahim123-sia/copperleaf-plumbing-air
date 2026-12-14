@@ -100,6 +100,8 @@ export function applyUpdates(state: LeadState, raw: unknown): LeadState {
     if (value === undefined || value === null) continue;
     const parsed = schema.safeParse(value);
     if (!parsed.success) continue;
+    // Details the customer already gave are never overwritten by the model.
+    if ((state as Record<string, unknown>)[key] !== undefined) continue;
     // Urgency and handoff are decided in code from the customer's own words, never by the model.
     (next as Record<string, unknown>)[key] = parsed.data;
   }

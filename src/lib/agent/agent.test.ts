@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { handleTurn, sanitizeReply, type Deps, type TurnResult } from "./handler";
 import { detectGas, GAS_WARNING } from "./gas";
+import { shouldStartFresh } from "./session";
 import { applyUpdates, computeStep, initialState, nextField } from "./state";
 import { centralToDate, generateSlots } from "@/lib/ghl/slots";
 
@@ -257,3 +258,139 @@ describe("booking flow fixes", () => {
     expect(r.reply.match(/Thanks/g)).toBeNull();
   });
 });
+
+describe("natural slot choice, multi-field messages, gas and name", () => {
+  const NOW = centralToDate(2025, 6, 2, 7); // Monday 7 AM Central, same clock as `slots`
+  const reachSlots = async (deps: Deps) => {
+    let r = await say(deps, null, "my sink drain is slow");
+    r = await say(deps, r, "no not urgent");
+    r = await say(deps, r, "75024");
+    r = await say(deps, r, "Mike");
+    r = await say(deps, r, "214-555-0188");
+    r = await say(deps, r, "mike@example.com", { now: NOW });
+    return r;
+  };
+
+  it("books the single slot that matches 'Tuesday morning' style text", async () => {
+    const { deps, bookLeadSlot } = makeDeps(noLlm);
+    let r = await reachSlots(deps);
+    expect(r.step).toBe("slots");
+    const o = r.slots![0];
+    const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "long" }).format(new Date(o.start));
+    const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", hour: "numeric", hourCycle: "h23" }).format(new Date(o.start)));
+    r = await say(deps, r, `${day} ${hour < 12 ? "morning" : "afternoon"} works for me`, { now: NOW });
+    expect(r.step).toBe("done");
+    expect(r.reply).toContain(o.label);
+    expect(bookLeadSlot).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches single, ambiguous and unknown text against offered slots", async () => {
+    const { matchOffered } = await import("./slotMatch");
+    const offered = generateSlots(NOW, 7).slice(0, 3);
+    expect(matchOffered(offered, "the first one", NOW)).toEqual([offered[0]]);
+    expect(matchOffered(offered, "2", NOW)).toEqual([offered[1]]);
+    expect(matchOffered(offered, offered[2].label, NOW)).toEqual([offered[2]]);
+    expect(matchOffered(offered, "banana", NOW)).toBeNull();
+    const many = generateSlots(NOW, 7);
+    const monday = matchOffered(many, "monday", NOW)!;
+    expect(monday.length).toBeGreaterThan(1);
+    expect(monday.every((s) => /^Mon/.test(s.label))).toBe(true);
+    const monAm = matchOffered(many, "Monday morning", NOW)!;
+    expect(monAm.every((s) => /^Mon/.test(s.label))).toBe(true);
+    expect(matchOffered(many, "tomorrow", NOW)!.every((s) => /^Tue/.test(s.label))).toBe(true);
+    const single = matchOffered(many, "Tuesday 8 to 10", NOW)!;
+    expect(single).toHaveLength(1);
+    expect(single[0].label).toMatch(/^Tue.*8/);
+  });
+
+  it("confirms one matching slot and asks a short question when several match", async () => {
+    const { deps } = makeDeps(noLlm);
+    const base = await reachSlots(deps);
+    const offered = base.state.offered!;
+    const dayOf = (l: string) => l.slice(0, 3);
+    const first = offered[0];
+    const sameDay = offered.filter((o) => dayOf(o.label) === dayOf(first.label));
+    // Ambiguous: the day shared by several offered slots.
+    if (sameDay.length > 1 && sameDay.length < offered.length) {
+      const amb = await say(deps, base, first.label.slice(0, 3), { now: NOW });
+      expect(amb.reply).toMatch(/Which would you prefer/);
+      expect(amb.slots).toHaveLength(sameDay.length);
+      expect(amb.step).toBe("slots");
+    }
+    // Single: ordinal.
+    const one = await say(deps, base, "the second one please", { now: NOW });
+    expect(one.step).toBe("done");
+    expect(one.reply).toContain(offered[1].label);
+    // Nothing matches: full list again.
+    const none = await say(deps, base, "whenever honestly", { now: NOW });
+    expect(none.reply).toMatch(/pick one of these/i);
+    expect(none.slots).toHaveLength(offered.length);
+  });
+
+  it("fills several fields from one message and skips answered questions", async () => {
+    const { deps, createLead } = makeDeps(noLlm);
+    let r = await say(deps, null, "water heater is banging and lukewarm");
+    r = await say(deps, r, "no its not urgent");
+    r = await say(deps, r, "I'm Mike, 214-555-0188, mike@example.com, ZIP 75024", { now: NOW });
+    expect(r.state.name).toBe("Mike");
+    expect(r.state.phone).toBe("+12145550188");
+    expect(r.state.email).toBe("mike@example.com");
+    expect(r.state.zip).toBe("75024");
+    expect(createLead).toHaveBeenCalledTimes(1);
+    expect(r.step).toBe("slots");
+    expect(r.slots).toHaveLength(3);
+  });
+
+  it("uses model updates for several fields at once", async () => {
+    const { deps } = makeDeps(async () =>
+      json({ reply: "Nice to meet you, Sarah.", updates: { name: "Sarah", phone: "214-555-0177", zip: "75024", email: "s@example.com" }, action: "none" }),
+    );
+    let r = await say(deps, null, "my AC is warm");
+    r = await say(deps, r, "no");
+    r = await say(deps, r, "whatever details");
+    expect(r.state.name).toBe("Sarah");
+    expect(r.state.zip).toBe("75024");
+    expect(r.step).toBe("slots");
+  });
+
+  it("keeps one short model acknowledgment before the scripted question", async () => {
+    const { deps } = makeDeps(async () => json({ reply: "Sorry about the noisy water heater. That sounds stressful.", updates: {}, action: "none" }));
+    const r = await say(deps, null, "my water heater is banging");
+    expect(r.reply.startsWith("Sorry about the noisy water heater.")).toBe(true);
+    expect(r.reply).not.toContain("stressful");
+    expect(r.reply).toMatch(/urgent/i);
+  });
+
+  it("a gas message gets only the safety text, never a slot list or booking prompt", async () => {
+    const { deps } = makeDeps(noLlm);
+    let r = await reachSlots(deps);
+    expect(r.slots).toBeDefined();
+    r = await say(deps, r, "wait, now I smell gas", { now: NOW });
+    expect(r.reply).toContain(GAS_WARNING);
+    expect(r.slots).toBeUndefined();
+    expect(r.reply).not.toMatch(/open times|which one works|ZIP code|phone number|email address/i);
+    expect(r.reply.endsWith("booked for you.")).toBe(true);
+  });
+
+  it("keeps the name given while the emergency question is pending", async () => {
+    const { deps } = makeDeps(noLlm);
+    let r = await say(deps, null, "my AC stopped cooling");
+    expect(r.step).toBe("emergency");
+    r = await say(deps, r, "Sarah");
+    expect(r.state.name).toBe("Sarah");
+    expect(r.step).toBe("emergency");
+    r = await say(deps, r, "not an emergency");
+    r = await say(deps, r, "75024");
+    expect(r.reply).toMatch(/phone/i);
+  });
+});
+
+describe("chat sessions", () => {
+  it("starts a fresh chat when the trigger mode changes or the chat is finished", () => {
+    expect(shouldStartFresh({ mode: "normal", done: false }, "emergency")).toBe(true);
+    expect(shouldStartFresh({ mode: "emergency", done: false }, "normal")).toBe(true);
+    expect(shouldStartFresh({ mode: "normal", done: true }, "normal")).toBe(true);
+    expect(shouldStartFresh({ mode: "normal", done: false }, "normal")).toBe(false);
+  });
+});
+

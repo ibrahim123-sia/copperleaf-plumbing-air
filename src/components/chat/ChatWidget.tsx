@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { OPEN_CHAT_EVENT, type ChatMode } from "@/components/ChatTrigger";
 import { ChatIcon, CloseIcon } from "@/components/icons";
 import { greeting } from "@/lib/agent/greeting";
+import { shouldStartFresh } from "@/lib/agent/session";
 
 type Slot = { start: string; end: string; label: string };
 type Msg = { role: "user" | "assistant"; content: string; slots?: Slot[]; chips?: string[] };
@@ -61,22 +62,8 @@ export function ChatWidget() {
 
   const openChat = useCallback((mode: ChatMode) => {
     const cur = chatRef.current;
-    const hasUser = cur.msgs.some((m) => m.role === "user");
-    if (mode === "emergency" && cur.mode !== "emergency") {
-      if (!hasUser || cur.done) {
-        setChat(fresh("emergency"));
-      } else {
-        const st = { ...(cur.state as object | undefined), mode: "emergency", emergency: true };
-        setChat({
-          ...cur,
-          mode: "emergency",
-          state: st,
-          msgs: [...cur.msgs, { role: "assistant", content: "Understood. I have marked this as urgent." }],
-        });
-      }
-    } else if (cur.done) {
-      setChat(fresh(mode));
-    }
+    // A different trigger (or a finished chat) always starts a fresh conversation; a half-finished booking is never continued silently.
+    if (shouldStartFresh(cur, mode)) setChat(fresh(mode));
     setOpen(true);
   }, []);
 
@@ -169,6 +156,16 @@ export function ChatWidget() {
               <p className="font-heading text-xl leading-none text-white">{emergency ? "Emergency Help" : "Copperleaf Booking"}</p>
               <p className="mt-1 text-xs text-white/85">Online 24/7. Replies are automated.</p>
             </div>
+            <div className="flex items-center gap-1">
+            {chat.msgs.some((m) => m.role === "user") && (
+              <button
+                type="button"
+                onClick={() => setChat(fresh(chat.mode))}
+                className="min-h-11 rounded-lg px-3 text-sm font-semibold hover:bg-white/15"
+              >
+                Start new chat
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setOpen(false)}
@@ -177,6 +174,7 @@ export function ChatWidget() {
             >
               <CloseIcon className="h-6 w-6" />
             </button>
+            </div>
           </div>
 
           <div ref={bodyRef} className="flex-1 space-y-3 overflow-y-auto bg-cream p-4" aria-live="polite">

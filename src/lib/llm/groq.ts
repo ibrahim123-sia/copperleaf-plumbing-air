@@ -14,7 +14,9 @@ export const groq: LlmProvider = {
         model: process.env.GROQ_MODEL || GROQ_DEFAULT_MODEL,
         messages,
         temperature,
-        max_tokens: maxTokens,
+        // gpt-oss spends tokens on reasoning before the JSON, so it needs more room and a low effort.
+        max_tokens: Math.max(maxTokens, 1024),
+        reasoning_effort: "low",
         response_format: { type: "json_object" },
       }),
     });

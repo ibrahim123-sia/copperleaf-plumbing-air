@@ -34,6 +34,15 @@ export function cleanName(text: string): string | undefined {
   return first[0].toUpperCase() + first.slice(1).toLowerCase();
 }
 
+const NAME_INTRO_RE = /\b(?:i'?m|i am|my name is|this is|name'?s|call me)\s+([A-Za-z][A-Za-z'-]{1,29})\b/i;
+const NOT_NAMES = new Set(
+  "not in at having calling looking trying just so a an the still really very sure fine ok okay here there sorry afraid worried home urgent an emergency having getting dealing writing wondering hoping needing".split(" "),
+);
+const BARE_NOT_NAMES = new Set(
+  "yes no nope nah yeah yep yup ok okay sure maybe thanks thank hi hello hey help urgent hvac plumbing plumber heat heating ac air cooling leak leaking drain water gas idk unsure later today tomorrow".split(" "),
+);
+const cap = (w: string) => w[0].toUpperCase() + w.slice(1).toLowerCase();
+
 /** Cheap regex extraction. It runs before the model so contact details are never lost if the model fails. */
 export function regexExtract(state: LeadState, text: string, ask: NextField): LeadState {
   const next = { ...state };
@@ -62,6 +71,24 @@ export function regexExtract(state: LeadState, text: string, ask: NextField): Le
   if (ask === "emergency" && next.emergency === undefined) {
     if (/^\s*(no|nope|nah|not really|not urgent)\b/i.test(text)) next.emergency = false;
     else if (/^\s*(yes|yeah|yep|yup|urgent|it is|it's urgent)\b/i.test(text)) next.emergency = true;
+  }
+
+  // A name is kept whenever it appears: "I'm Sarah, ..." in any message, or a bare name while another question is pending.
+  if (!next.name) {
+    const intro = text.match(NAME_INTRO_RE)?.[1];
+    if (intro && !NOT_NAMES.has(intro.toLowerCase())) next.name = cap(intro);
+    else if (ask && ask !== "name" && ask !== "issue" && ask !== "slot" && !email && !phone) {
+      const bare = text.trim().replace(/[.!]+$/, "");
+      const words = bare.split(/\s+/);
+      if (
+        /^[A-Za-z][A-Za-z'-]+( [A-Za-z][A-Za-z'-]+)?$/.test(bare) &&
+        !BARE_NOT_NAMES.has(words[0].toLowerCase()) &&
+        !extractTrade(bare) &&
+        !NOT_URGENT_RE.test(bare) &&
+        !URGENT_SAID_RE.test(bare)
+      )
+        next.name = cap(words[0]);
+    }
   }
 
   if (ask === "name" && !next.name && !email && !phone && !NOT_URGENT_RE.test(text) && !URGENT_SAID_RE.test(text)) {

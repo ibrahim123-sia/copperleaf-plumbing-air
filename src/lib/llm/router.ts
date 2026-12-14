@@ -5,7 +5,7 @@ import { LLM_DEFAULTS, type LlmMessage, type LlmProvider } from "./types";
 
 const ALL: Record<string, LlmProvider> = { gemini, groq, cloudflare };
 
-export function providerOrder(raw = process.env.LLM_PROVIDER_ORDER || "gemini,groq,cloudflare"): LlmProvider[] {
+export function providerOrder(raw = process.env.LLM_PROVIDER_ORDER || "groq,gemini,cloudflare"): LlmProvider[] {
   return raw
     .split(",")
     .map((s) => ALL[s.trim().toLowerCase()])
@@ -30,7 +30,9 @@ export async function completeWithFallback(
       });
       return { text, provider: p.name };
     } catch (err) {
-      errors.push(`${p.name}: ${err instanceof Error ? err.message : "error"}`);
+      const msg = err instanceof Error ? err.message : "error";
+      errors.push(`${p.name}: ${msg}`);
+      console.warn(`[llm] ${p.name} failed: ${msg}`);
     } finally {
       clearTimeout(timer);
     }

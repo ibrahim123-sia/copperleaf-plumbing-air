@@ -17,8 +17,10 @@ export const cloudflare: LlmProvider = {
       },
     );
     if (!res.ok) throw new Error(`cloudflare ${res.status}`);
-    const json = (await res.json()) as { result?: { response?: string } };
-    const text = json.result?.response;
+    const json = (await res.json()) as { result?: { response?: unknown } };
+    const raw = json.result?.response;
+    // In JSON mode the model may return an already-parsed object instead of a string.
+    const text = typeof raw === "string" ? raw : raw && typeof raw === "object" ? JSON.stringify(raw) : "";
     if (!text) throw new Error("cloudflare empty reply");
     return text;
   },

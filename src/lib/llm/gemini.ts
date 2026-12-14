@@ -1,6 +1,6 @@
 import type { LlmProvider } from "./types";
 
-export const GEMINI_DEFAULT_MODEL = "gemini-2.5-flash";
+export const GEMINI_DEFAULT_MODEL = "gemini-3.1-flash-lite";
 
 export const gemini: LlmProvider = {
   name: "gemini",

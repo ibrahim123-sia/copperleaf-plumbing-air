@@ -6,6 +6,7 @@ import { addLeadNote, bookLeadSlot, createLead, getOpenSlots, pickOffers } from 
 import { checkZip, extractZip } from "@/lib/ghl/zip";
 import { leadInputSchema, type LeadInput, type Slot } from "@/lib/ghl/types";
 import { cleanName, regexExtract } from "./extract";
+import { matchOffered } from "./slotMatch";
 import { detectGas, GAS_WARNING } from "./gas";
 import { greeting, type ChatMode } from "./greeting";
 import { buildMessages, type ChatMsg } from "./prompt";
@@ -44,6 +45,7 @@ export type TurnInput = {
   message: string;
   mode: ChatMode;
   slotStart?: string;
+  now?: Date;
   source?: LeadInput["source"];
 };
 
@@ -79,10 +81,13 @@ async function askLlm(deps: Deps, messages: LlmMessage[]) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const msgs = attempt === 0 ? messages : [...messages, { role: "user" as const, content: "Return valid JSON only." }];
-      const parsed = parseLlm(await deps.llm(msgs));
+      const text = await deps.llm(msgs);
+      const parsed = parseLlm(text);
       if (parsed) return parsed;
-    } catch {
+      console.warn(`[agent] model output rejected (attempt ${attempt + 1}): ${text.slice(0, 160).replace(/\s+/g, " ")}`);
+    } catch (err) {
       // try again, then fall back to the scripted reply
+      console.warn(`[agent] model call failed (attempt ${attempt + 1}): ${err instanceof Error ? err.message : "error"}`);
     }
   }
   return null;
@@ -98,9 +103,10 @@ export function sanitizeReply(reply: string): string {
   return sentences
     .map((s) => s.trim())
     .filter((s) => s && !s.endsWith("?") && !FALSE_PROMISE_RE.test(s))
-    .slice(0, 2)
+    .slice(0, 1)
     .join(" ")
-    .slice(0, 300);
+    .slice(0, 200)
+    .replace(/([^.!?])$/, "$1.");
 }
 
 // Only an explicit request for a person. "Can someone come this week?" is a booking request, not a handoff.
@@ -210,18 +216,23 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
 
   // 1. Safety rule: runs in code, before anything else.
   const gasNow = detectGas(message);
-  const gasFirstTime = gasNow && !state.gas;
-  if (gasNow) state = { ...state, gas: true, emergency: true };
+    if (gasNow) state = { ...state, gas: true, emergency: true };
 
   // 2. Cheap deterministic extraction (and slot choice).
-  const picked = matchSlot(state.offered, message, input.slotStart);
+  let picked = matchSlot(state.offered, message, input.slotStart);
+  let ambiguous: Slot[] | undefined;
+  if (!picked && !input.slotStart && state.offered?.length && !state.booked && !gasNow) {
+    const found = matchOffered(state.offered, message, input.now);
+    if (found?.length === 1) picked = found[0];
+    else if (found && found.length > 1 && found.length < state.offered.length) ambiguous = found;
+  }
   if (picked && !state.booked) state = { ...state, chosenSlot: picked.start };
   state = regexExtract(state, message, nextField(state));
   if (HANDOFF_RE.test(message) && !picked) state = { ...state, handoff: true };
 
   // 3. The model reads the message and writes a short acknowledgment.
   let llmReply = "";
-  if (!input.slotStart) {
+  if (!input.slotStart && !gasNow) {
     const out = await askLlm(deps, buildMessages(state, history, message));
     if (out) {
       state = applyUpdates(state, out.updates);
@@ -241,17 +252,23 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
   }
   if (state.zip && state.inArea === undefined) state = { ...state, inArea: checkZip(state.zip).inArea };
 
+  // A gas message gets the fixed safety text and nothing else. Booking continues only after the next reply.
   if (gasNow) {
-    parts.push(GAS_WARNING);
-    if (gasFirstTime) parts.push("When you are safe, I can get a technician booked for you.");
-  } else if (llmReply) {
-    parts.push(llmReply);
+    state = { ...state, step: computeStep(state) };
+    return {
+      reply: `${GAS_WARNING} When you are safe, I can get a technician booked for you.`,
+      state,
+      step: state.step,
+      chips: [],
+      done: state.step === "done",
+    };
   }
+  if (llmReply) parts.push(llmReply);
 
   let slots: Slot[] | undefined;
   // Closing messages stand alone: the model's acknowledgment is dropped so the visitor gets one message.
   const closing = () => {
-    if (!gasNow) parts.length = 0;
+    parts.length = 0;
   };
 
   if (state.inArea === false) {
@@ -288,7 +305,10 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
           state = { ...state, offered: offers };
         }
       }
-      if (state.offered?.length) {
+      if (ambiguous?.length) {
+        slots = ambiguous;
+        parts.push(`Which would you prefer: ${ambiguous.map((x) => x.label).join(" or ")}?`);
+      } else if (state.offered?.length) {
         slots = state.offered;
         parts.push(
           firstOffer
@@ -326,7 +346,7 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
       const curValue = f === "phone" ? state.phone : f === "email" ? state.email : f === "zip" ? state.zip : undefined;
       const answeredEmergency = before.emergency !== state.emergency;
       if (!answeredEmergency && (f === "phone" || f === "email" || f === "zip") && prevValue === curValue && nextField(before) === f) {
-        parts.length = gasNow ? parts.length : 0;
+        parts.length = 0;
         parts.push(HINTS[f]);
       }
       parts.push(ask(state, f));
