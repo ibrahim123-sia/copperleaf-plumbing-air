@@ -34,7 +34,7 @@ export function cleanName(text: string): string | undefined {
   return first[0].toUpperCase() + first.slice(1).toLowerCase();
 }
 
-const NAME_INTRO_RE = /\b(?:i'?m|i am|my name is|this is|name'?s|call me)\s+([A-Za-z][A-Za-z'-]{1,29})\b/i;
+const NAME_INTRO_RE = /\b(?:i'?m|i am|my name is|this is|name(?: is)?|name'?s|call me)\s+([A-Za-z][A-Za-z'-]{1,29})\b/i;
 const NOT_NAMES = new Set(
   "not in at having calling looking trying just so a an the still really very sure fine ok okay here there sorry afraid worried home urgent an emergency having getting dealing writing wondering hoping needing".split(" "),
 );

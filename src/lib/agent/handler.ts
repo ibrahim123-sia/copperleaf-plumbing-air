@@ -93,6 +93,24 @@ async function askLlm(deps: Deps, messages: LlmMessage[]) {
   return null;
 }
 
+const words = (t: string) => new Set(t.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean));
+
+/** True when the acknowledgment repeats, or closely resembles, a sentence the assistant already sent. */
+export function isRepeatedAck(ack: string, history: ChatMsg[]): boolean {
+  const a = words(ack);
+  if (a.size === 0) return false;
+  for (const m of history) {
+    if (m.role !== "assistant") continue;
+    for (const sentence of m.content.match(/[^.!?]+[.!?]*/g) ?? []) {
+      const b = words(sentence);
+      if (b.size === 0) continue;
+      const shared = [...a].filter((w) => b.has(w)).length;
+      if (shared / (a.size + b.size - shared) >= 0.6) return true;
+    }
+  }
+  return false;
+}
+
 const ALLOWED_AMOUNTS = new Set(["89", "19"]);
 
 /** Keeps the model's acknowledgment short, free of questions and free of any price but the two we publish. */
@@ -110,6 +128,8 @@ export function sanitizeReply(reply: string): string {
 }
 
 // Only an explicit request for a person. "Can someone come this week?" is a booking request, not a handoff.
+export const OUT_OF_AREA_SHORT = "We can't book outside our area, but you can send a different ZIP or start a new chat.";
+
 const HANDOFF_RE = /\b(human|real person|representative|(speak|talk) (to|with) (a |an |the )?(person|human|someone|representative|agent|manager|owner))\b/i;
 
 // The assistant books visits. It never claims a live transfer or a call-back timing.
@@ -237,6 +257,7 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
     if (out) {
       state = applyUpdates(state, out.updates);
       llmReply = sanitizeReply(out.reply);
+      if (isRepeatedAck(llmReply, input.history ?? [])) llmReply = "";
     }
   }
   // Fallback name capture when the model did not provide one.
@@ -271,7 +292,11 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
     parts.length = 0;
   };
 
-  if (state.inArea === false) {
+  if (state.inArea === false && before.inArea === false) {
+    // Already told once: keep it short. A corrected ZIP is handled above and resumes the normal flow.
+    closing();
+    parts.push(OUT_OF_AREA_SHORT);
+  } else if (state.inArea === false) {
     closing();
     parts.push(
       `Thanks. ${state.zip} is outside our service area. We serve Dallas, Plano, Frisco, Irving and Arlington, so we cannot book this visit. If you gave me the wrong ZIP code, send the right one and I will check again.`,

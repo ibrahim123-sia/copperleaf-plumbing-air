@@ -160,7 +160,7 @@ export function CityList() {
         <Link key={c.slug} href={`/service-areas/${c.slug}`} className={`${card} block hover:border-copper`}>
           <MapPinIcon className="h-6 w-6 text-copper" />
           <h3 className="mt-2 text-xl">{c.name}</h3>
-          <p className="mt-1 text-sm text-muted">{c.zips.join(", ")}</p>
+          <p className="mt-1 text-sm text-muted">{c.zips.length} ZIP codes</p>
         </Link>
       ))}
     </div>

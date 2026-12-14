@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { handleTurn, sanitizeReply, type Deps, type TurnResult } from "./handler";
+import { handleTurn, isRepeatedAck, OUT_OF_AREA_SHORT, sanitizeReply, type Deps, type TurnResult } from "./handler";
 import { detectGas, GAS_WARNING } from "./gas";
 import { shouldStartFresh } from "./session";
 import { applyUpdates, computeStep, initialState, nextField } from "./state";
@@ -391,6 +391,57 @@ describe("chat sessions", () => {
     expect(shouldStartFresh({ mode: "emergency", done: false }, "normal")).toBe(true);
     expect(shouldStartFresh({ mode: "normal", done: true }, "normal")).toBe(true);
     expect(shouldStartFresh({ mode: "normal", done: false }, "normal")).toBe(false);
+  });
+});
+
+describe("out-of-area ZIP and repeated acknowledgments", () => {
+  it("accepts 75093 (Plano) from 'ZIP is 75093, name Ali'", async () => {
+    const { deps } = makeDeps(noLlm);
+    let r = await say(deps, null, "hey my AC is blowing warm air since yesterday");
+    r = await say(deps, r, "nah not urgent, we have fans");
+    r = await say(deps, r, "ZIP is 75093, name Ali");
+    expect(r.state.inArea).toBe(true);
+    expect(r.state.name).toBe("Ali");
+    expect(r.reply).toMatch(/phone/i);
+  });
+
+  it("explains once, then stays short, keeps details and resumes on a corrected ZIP", async () => {
+    const { deps, createLead } = makeDeps(noLlm);
+    let r = await say(deps, null, "my sink is leaking");
+    r = await say(deps, r, "no");
+    r = await say(deps, r, "I'm Sam, 214-555-0101, sam@example.com, ZIP 76102");
+    expect(r.state.inArea).toBe(false);
+    expect(r.reply).toMatch(/outside our service area/i);
+    expect(createLead).not.toHaveBeenCalled();
+    r = await say(deps, r, "can you still come?");
+    expect(r.reply).toBe(OUT_OF_AREA_SHORT);
+    r = await say(deps, r, "please?");
+    expect(r.reply).toBe(OUT_OF_AREA_SHORT);
+    expect(r.state.name).toBe("Sam");
+    r = await say(deps, r, "sorry, it is 75024");
+    expect(r.state.inArea).toBe(true);
+    expect(createLead).toHaveBeenCalledTimes(1);
+    expect(r.step).toBe("slots");
+    expect(r.slots).toHaveLength(3);
+  });
+
+  it("detects repeated or near-identical acknowledgments", () => {
+    const prev = [{ role: "assistant" as const, content: "I'm sorry to hear that your AC is blowing warm air. What is your ZIP code?" }];
+    expect(isRepeatedAck("I'm sorry to hear that your AC is blowing warm air.", prev)).toBe(true);
+    expect(isRepeatedAck("Sorry to hear your AC is blowing warm air.", prev)).toBe(true);
+    expect(isRepeatedAck("Thanks, that helps.", prev)).toBe(false);
+  });
+
+  it("drops a model acknowledgment that repeats the previous one", async () => {
+    const { deps } = makeDeps(async () => json({ reply: "I'm sorry to hear that your AC is blowing warm air.", updates: {}, action: "none" }));
+    const first = await say(deps, null, "my AC is blowing warm air");
+    expect(first.reply.startsWith("I'm sorry to hear")).toBe(true);
+    const second = await handleTurn(
+      { message: "no not urgent", mode: "normal", state: first.state, history: [{ role: "user", content: "my AC is blowing warm air" }, { role: "assistant", content: first.reply }] },
+      deps,
+    );
+    expect(second.reply).not.toMatch(/sorry to hear/i);
+    expect(second.reply).toMatch(/ZIP/);
   });
 });
 

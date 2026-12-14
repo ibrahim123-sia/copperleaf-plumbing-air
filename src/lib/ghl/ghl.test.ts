@@ -133,3 +133,26 @@ describe("payload builders", () => {
     expect(slots.map((s) => s.start)).toEqual(["2025-06-03T13:00:00.000Z", "2025-06-03T15:00:00.000Z"]);
   });
 });
+
+describe("service-area ZIPs", () => {
+  const cases: [string, string][] = [
+    ["75201", "Dallas"], ["75214", "Dallas"],
+    ["75093", "Plano"], ["75024", "Plano"],
+    ["75034", "Frisco"], ["75035", "Frisco"],
+    ["75038", "Irving"], ["75062", "Irving"],
+    ["76010", "Arlington"], ["76017", "Arlington"],
+  ];
+  it.each(cases)("%s is in %s", (zip, city) => {
+    expect(checkZip(zip)).toEqual({ inArea: true, city });
+  });
+  it("rejects real out-of-area ZIPs", () => {
+    expect(checkZip("76102").inArea).toBe(false); // Fort Worth
+    expect(checkZip("90210").inArea).toBe(false);
+  });
+  it("uses one list: every city ZIP appears once in allZips", async () => {
+    const { allZips, cities } = await import("@/content/cities");
+    expect(allZips.length).toBe(cities.reduce((n, c) => n + c.zips.length, 0));
+    expect(new Set(allZips).size).toBe(allZips.length);
+  });
+});
+
