@@ -39,7 +39,6 @@ export type LeadState = z.infer<typeof leadStateSchema>;
 export const initialState = (mode: "normal" | "emergency" = "normal"): LeadState => ({
   mode,
   step: "issue",
-  emergency: mode === "emergency" ? true : undefined,
   turns: 0,
 });
 
@@ -86,12 +85,10 @@ export function computeStep(s: LeadState): Step {
 const updatesShape = {
   issue: z.string().trim().min(1).max(300),
   trade: tradeSchema,
-  emergency: z.boolean(),
   zip: z.string().trim().regex(/^\d{5}$/),
   name: z.string().trim().min(1).max(60),
   phone: phoneSchema,
   email: z.email().max(120),
-  handoff: z.boolean(),
 } as const;
 
 /** Applies LLM-suggested updates one field at a time. Invalid values are dropped. */
@@ -103,9 +100,7 @@ export function applyUpdates(state: LeadState, raw: unknown): LeadState {
     if (value === undefined || value === null) continue;
     const parsed = schema.safeParse(value);
     if (!parsed.success) continue;
-    // Never let the model clear a safety flag or overwrite a confirmed zip/contact.
-    if (key === "emergency" && (state.gas || state.mode === "emergency") && parsed.data === false) continue;
-    if (key === "handoff" && parsed.data === false) continue;
+    // Urgency and handoff are decided in code from the customer's own words, never by the model.
     (next as Record<string, unknown>)[key] = parsed.data;
   }
   return next;

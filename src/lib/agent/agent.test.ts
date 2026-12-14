@@ -86,8 +86,8 @@ describe("state machine", () => {
     expect(computeStep({ ...s, inArea: false })).toBe("closed");
   });
 
-  it("emergency mode starts as an emergency", () => {
-    expect(initialState("emergency").emergency).toBe(true);
+  it("emergency mode still asks the emergency question", () => {
+    expect(initialState("emergency").emergency).toBeUndefined();
   });
 
   it("drops invalid model updates and unsafe overrides", () => {
@@ -97,8 +97,9 @@ describe("state machine", () => {
     expect(s.phone).toBeUndefined();
     expect(s.trade).toBeUndefined();
     expect(s.name).toBe("Sam");
-    const e = applyUpdates({ ...initialState("emergency") }, { emergency: false });
-    expect(e.emergency).toBe(true);
+    const e = applyUpdates({ ...initialState("normal") }, { emergency: true, handoff: true });
+    expect(e.emergency).toBeUndefined();
+    expect(e.handoff).toBeUndefined();
   });
 });
 
@@ -166,7 +167,7 @@ describe("full booking conversation", () => {
     expect(r.reply).toMatch(/outside our service area/i);
     r = await say(deps, r, "sorry, 75034");
     expect(r.state.inArea).toBe(true);
-    expect(r.step).toBe("contact");
+    expect(r.step).toBe("emergency");
   });
 
   it("captures contact details for a human handoff without booking", async () => {
@@ -188,5 +189,71 @@ describe("full booking conversation", () => {
     const r = await handleTurn({ message: "hello", mode: "normal", state: { ...initialState("normal"), turns: 40 } }, deps);
     expect(r.done).toBe(true);
     expect(r.reply).toMatch(/limit/i);
+  });
+});
+
+describe("booking flow fixes", () => {
+  const book = async (deps: Deps, msgs: string[], first = "Hi, my kitchen sink drain is slow. Can someone come this week?") => {
+    let r = await say(deps, null, first);
+    for (const m of msgs) r = await say(deps, r, m);
+    return r;
+  };
+
+  it("asks the emergency question first and does not treat 'can someone come' as a handoff", async () => {
+    const { deps } = makeDeps(noLlm);
+    const r = await say(deps, null, "Hi, my kitchen sink drain is slow. Can someone come this week?");
+    expect(r.state.handoff).toBeUndefined();
+    expect(r.step).toBe("emergency");
+    expect(r.reply).toMatch(/urgent/i);
+  });
+
+  it("offers slots after contact details on the non-urgent path, then books", async () => {
+    const { deps, createLead, bookLeadSlot } = makeDeps(noLlm);
+    let r = await book(deps, ["No, not an emergency", "75024", "Mike", "214-555-0101", "mike@example.com"]);
+    expect(r.state.emergency).toBe(false);
+    expect(r.step).toBe("slots");
+    expect(r.slots).toHaveLength(3);
+    expect(r.reply).not.toMatch(/urgent|reach out/i);
+    expect(createLead).toHaveBeenCalledTimes(1);
+    const pick = r.slots![0];
+    r = await say(deps, r, pick.label, { slotStart: pick.start });
+    expect(bookLeadSlot).toHaveBeenCalledTimes(1);
+    expect(r.done).toBe(true);
+    expect(r.reply).toContain(pick.label);
+    expect(r.reply).not.toMatch(/urgent/i);
+  });
+
+  it("records an emergency answer given out of order and moves on", async () => {
+    const { deps } = makeDeps(noLlm);
+    let r = await say(deps, null, "My AC stopped cooling, can someone come tomorrow?", { mode: "emergency" });
+    r = await say(deps, r, "75024");
+    expect(r.state.zip).toBe("75024");
+    r = await say(deps, r, "Not an emergency, just warm inside");
+    expect(r.state.emergency).toBe(false);
+    expect(r.state.name).toBeUndefined();
+    expect(r.reply).toMatch(/first name/i);
+    expect(r.reply).not.toMatch(/5-digit|doesn't look right/i);
+  });
+
+  it("never lets the model set urgency or end the flow with a handoff action", async () => {
+    const { deps } = makeDeps(async () => json({ reply: "Okay.", updates: { emergency: true, handoff: true }, action: "handoff" }));
+    const r = await say(deps, null, "my sink drain is slow");
+    expect(r.state.emergency).toBeUndefined();
+    expect(r.state.handoff).toBeUndefined();
+    expect(r.step).toBe("emergency");
+  });
+
+  it("removes false promises from the model reply", () => {
+    expect(sanitizeReply("I'll connect you with one of our team members right away.")).toBe("");
+    expect(sanitizeReply("Our team will reach out soon. Sorry about the drain.")).toBe("Sorry about the drain.");
+  });
+
+  it("sends one closing message, not the model reply plus the scripted one", async () => {
+    const { deps } = makeDeps(async () => json({ reply: "Thanks, Sam. You are booked.", updates: {}, action: "none" }));
+    let r = await book(deps, ["no", "75024", "Sam", "214-555-0101", "sam@example.com"], "my toilet is clogged");
+    const pick = r.slots![0];
+    r = await say(deps, r, pick.label, { slotStart: pick.start });
+    expect(r.reply.startsWith("You are all set")).toBe(true);
+    expect(r.reply.match(/Thanks/g)).toBeNull();
   });
 });

@@ -6,6 +6,8 @@ const PHONE_RE = /(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/;
 
 const HVAC_RE = /\b(a\/?c|air ?condition\w*|hvac|heat(er|ing)?|furnace|thermostat|cooling|cool|vent|duct|compressor)\b/i;
 const PLUMB_RE = /\b(leak\w*|pipe\w*|drain\w*|toilet|sink|faucet|water heater|plumb\w*|clog\w*|sewage|sewer|flood\w*|shower|tub|garbage disposal|no water)\b/i;
+const NOT_URGENT_RE = /\b(not (an? )?(emergency|urgent)|isn'?t (an? )?(emergency|urgent)|no emergency|non[- ]?urgent|not that urgent|can wait)\b/i;
+const URGENT_SAID_RE = /\b(it'?s|it is|this is|is an?) (an? )?(emergency|urgent)\b/i;
 const URGENT_RE = /\b(flood\w*|burst|gushing|pouring|sewage|sewer backup|no water|water everywhere|overflowing)\b/i;
 
 export function extractTrade(text: string): "hvac" | "plumbing" | undefined {
@@ -49,6 +51,12 @@ export function regexExtract(state: LeadState, text: string, ask: NextField): Le
   if (!next.trade) next.trade = extractTrade(text);
   if (next.emergency === undefined && looksUrgent(text)) next.emergency = true;
 
+  // The emergency answer is recorded wherever it comes, unless a gas smell already made it urgent.
+  if (!next.gas) {
+    if (NOT_URGENT_RE.test(text)) next.emergency = false;
+    else if (URGENT_SAID_RE.test(text)) next.emergency = true;
+  }
+
   if (ask === "issue" && !next.issue && text.trim().length > 3) next.issue = text.trim().slice(0, 300);
 
   if (ask === "emergency" && next.emergency === undefined) {
@@ -56,7 +64,7 @@ export function regexExtract(state: LeadState, text: string, ask: NextField): Le
     else if (/^\s*(yes|yeah|yep|yup|urgent|it is|it's urgent)\b/i.test(text)) next.emergency = true;
   }
 
-  if (ask === "name" && !next.name && !email && !phone) {
+  if (ask === "name" && !next.name && !email && !phone && !NOT_URGENT_RE.test(text) && !URGENT_SAID_RE.test(text)) {
     const name = cleanName(text);
     if (name) next.name = name;
   }

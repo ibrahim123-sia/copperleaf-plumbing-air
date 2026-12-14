@@ -6,7 +6,7 @@ export const images = {
   plumbing: { src: "/images/plumbing.jpg", alt: "Copper water pipes inside an open wall" },
   emergency: { src: "/images/emergency.jpg", alt: "Water spraying from a leaking brass pipe fitting" },
   comfortClub: { src: "/images/comfort-club.jpg", alt: "A home thermostat set to a comfortable temperature" },
-  financing: { src: "/images/financing.jpg", alt: "An outdoor AC condenser beside a home" },
+  financing: { src: "/images/financing.jpg", alt: "The corner of a brick home with a shingle roof and wooden fence" },
   about: { src: "/images/about.jpg", alt: "Hand tools hanging on a workshop wall" },
   map: { src: "/images/map.svg", alt: "Map outline of the Dallas–Fort Worth service area" },
 } as const;

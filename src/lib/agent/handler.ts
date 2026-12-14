@@ -97,13 +97,18 @@ export function sanitizeReply(reply: string): string {
   const sentences = reply.replace(/\s+/g, " ").match(/[^.!?]+[.!?]*/g) ?? [];
   return sentences
     .map((s) => s.trim())
-    .filter((s) => s && !s.endsWith("?"))
+    .filter((s) => s && !s.endsWith("?") && !FALSE_PROMISE_RE.test(s))
     .slice(0, 2)
     .join(" ")
     .slice(0, 300);
 }
 
-const HANDOFF_RE = /\b(human|real person|a person|someone|representative|speak (to|with)|talk to (a |an )?(person|agent|someone|human)|call me)\b/i;
+// Only an explicit request for a person. "Can someone come this week?" is a booking request, not a handoff.
+const HANDOFF_RE = /\b(human|real person|representative|(speak|talk) (to|with) (a |an |the )?(person|human|someone|representative|agent|manager|owner))\b/i;
+
+// The assistant books visits. It never claims a live transfer or a call-back timing.
+const FALSE_PROMISE_RE =
+  /\b(connect(ing)?|transfer(ring)?|hand(ing)? you (off|over)|put(ting)? you (through|in touch))\b[^.!?]*\b(team|member|human|person|agent|representative|technician|dispatcher|someone)\b|\bright away\b|\bimmediately\b|\bshortly\b|\b(will|going to) (call|reach out|contact)\b|\breach(ing)? out\b/i;
 
 function matchSlot(offered: Slot[] | undefined, message: string, slotStart?: string): Slot | undefined {
   if (!offered?.length) return undefined;
@@ -220,7 +225,6 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
     const out = await askLlm(deps, buildMessages(state, history, message));
     if (out) {
       state = applyUpdates(state, out.updates);
-      if (out.action === "handoff") state = { ...state, handoff: true };
       llmReply = sanitizeReply(out.reply);
     }
   }
@@ -245,8 +249,13 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
   }
 
   let slots: Slot[] | undefined;
+  // Closing messages stand alone: the model's acknowledgment is dropped so the visitor gets one message.
+  const closing = () => {
+    if (!gasNow) parts.length = 0;
+  };
 
   if (state.inArea === false) {
+    closing();
     parts.push(
       `Thanks. ${state.zip} is outside our service area. We serve Dallas, Plano, Frisco, Irving and Arlington, so we cannot book this visit. If you gave me the wrong ZIP code, send the right one and I will check again.`,
     );
@@ -264,6 +273,7 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
 
     const f = nextField(state);
     if (state.handoff && hasContact(state) && state.zip) {
+      closing();
       parts.push(
         `Thanks, ${state.name}. Our team will reach out to you soon${state.emergency ? ". I have marked this as urgent" : ""}.`,
       );
@@ -300,6 +310,7 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
         : { ok: false as const, slot: undefined };
       const label = result.slot?.label ?? state.offered?.find((s) => s.start === state.chosenSlot)?.label ?? "your chosen time";
       state = { ...state, booked: true };
+      closing();
       parts.push(
         [
           `You are all set, ${state.name}. We have you down for ${label} (Central) for ${tradeLabel(state.trade)} service at ZIP ${state.zip}.`,
@@ -313,7 +324,8 @@ export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Pr
     } else if (f) {
       const prevValue = f === "phone" ? before.phone : f === "email" ? before.email : f === "zip" ? before.zip : undefined;
       const curValue = f === "phone" ? state.phone : f === "email" ? state.email : f === "zip" ? state.zip : undefined;
-      if ((f === "phone" || f === "email" || f === "zip") && prevValue === curValue && nextField(before) === f) {
+      const answeredEmergency = before.emergency !== state.emergency;
+      if (!answeredEmergency && (f === "phone" || f === "email" || f === "zip") && prevValue === curValue && nextField(before) === f) {
         parts.length = gasNow ? parts.length : 0;
         parts.push(HINTS[f]);
       }
