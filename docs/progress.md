@@ -6,5 +6,5 @@
 - [x] 4 GHL layer
 - [x] 5 AI agent
 - [x] 6 Webhook
-- [ ] 7 Polish and checks
-- [ ] 8 Docs
+- [x] 7 Polish and checks
+- [x] 8 Docs
