@@ -106,7 +106,9 @@ describe("payload builders", () => {
   it("builds the opportunity payload with the mapped stage", () => {
     const p = buildOpportunityPayload({ contactId: "c1", name: "AC repair – 75024", stage: stageForEvent("lead_created") }, { locationId: "loc1", pipelineId: "pipe1" });
     expect(p).toMatchObject({ pipelineStageId: "stage-new", status: "open", monetaryValue: 0, contactId: "c1" });
-    expect(opportunityName("AC repair", "hvac", "75024")).toBe("AC repair – 75024");
+    expect(opportunityName("my ac is blowing warm air", "hvac", "75024")).toBe("AC repair – 75024");
+    expect(opportunityName("toilet keeps clogging", "plumbing", "75034")).toBe("Drain cleaning – 75034");
+    expect(opportunityName("hello", "general", "75034")).toBe("Website message – 75034");
   });
   it("maps booking to Appointment Booked", () => {
     expect(stageForEvent("appointment_booked")).toBe("appointment_booked");

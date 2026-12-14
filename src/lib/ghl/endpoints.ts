@@ -111,10 +111,17 @@ export function leadTags(opts: { source: string; trade: string; emergency: boole
   return [sourceTag, ...(opts.trade === "general" ? [] : [opts.trade]), ...(opts.emergency ? ["emergency"] : [])];
 }
 
-const TRADE_LABEL: Record<string, string> = { hvac: "HVAC", plumbing: "Plumbing" };
+const SERVICE_LABELS: [RegExp, string][] = [
+  [/water heater/i, "Water heater"],
+  [/drain|clog|toilet|sewage|sewer|backup/i, "Drain cleaning"],
+  [/leak|burst|pipe|flood|faucet|sink/i, "Leak repair"],
+  [/heat|furnace/i, "Heating repair"],
+  [/(^|[^a-z])a\/?c([^a-z]|$)|air ?condition|cool|hvac|thermostat/i, "AC repair"],
+];
 
-/** Opportunity name such as "AC repair – 75024" (uses a short issue label). */
+/** Opportunity name such as "AC repair – 75024". */
 export function opportunityName(issue: string, trade: string, zip: string): string {
-  const short = issue.trim().replace(/\s+/g, " ").slice(0, 40);
-  return `${short || TRADE_LABEL[trade] || trade} – ${zip}`;
+  const fromIssue = SERVICE_LABELS.find(([re]) => re.test(issue))?.[1];
+  const fallback = trade === "hvac" ? "HVAC service" : trade === "plumbing" ? "Plumbing service" : "Website message";
+  return `${fromIssue ?? fallback} – ${zip}`;
 }

@@ -10,9 +10,9 @@ export function Header() {
     <header className="on-dark sticky top-0 z-40 bg-navy text-white">
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-5">
         <Logo />
-        <nav aria-label="Main" className="hidden items-center gap-5 xl:flex">
+        <nav aria-label="Main" className="hidden items-center gap-4 xl:flex">
           {nav.map((n) => (
-            <Link key={n.href} href={n.href} className="text-sm font-medium text-white/90 hover:text-white">
+            <Link key={n.href} href={n.href} className="whitespace-nowrap text-sm font-medium text-white/90 hover:text-white">
               {n.label}
             </Link>
           ))}
@@ -20,12 +20,12 @@ export function Header() {
         <div className="flex items-center gap-3">
           <ChatTrigger
             mode="emergency"
-            className="hidden items-center gap-2 text-sm font-semibold text-white hover:underline md:inline-flex"
+            className="hidden items-center gap-2 whitespace-nowrap text-sm font-semibold text-white hover:underline md:inline-flex"
           >
             <PhoneIcon className="h-4 w-4 text-copper" />
             {company.phone}
           </ChatTrigger>
-          <Link href="/book" className={`${btnPrimary} hidden sm:inline-flex`}>
+          <Link href="/book" className={`${btnPrimary} hidden whitespace-nowrap sm:inline-flex`}>
             Book Online
           </Link>
           <details className="group relative xl:hidden">
