@@ -136,7 +136,7 @@ describe("payload builders", () => {
 
 describe("service-area ZIPs", () => {
   const cases: [string, string][] = [
-    ["75201", "Dallas"], ["75214", "Dallas"],
+    ["75201", "Dallas"], ["75214", "Dallas"], ["75287", "Dallas"],
     ["75093", "Plano"], ["75024", "Plano"],
     ["75034", "Frisco"], ["75035", "Frisco"],
     ["75038", "Irving"], ["75062", "Irving"],
@@ -147,6 +147,7 @@ describe("service-area ZIPs", () => {
   });
   it("rejects real out-of-area ZIPs", () => {
     expect(checkZip("76102").inArea).toBe(false); // Fort Worth
+    expect(checkZip("75086").inArea).toBe(false); // Plano PO-box-only ZIP
     expect(checkZip("90210").inArea).toBe(false);
   });
   it("uses one list: every city ZIP appears once in allZips", async () => {
