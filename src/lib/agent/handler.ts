@@ -1,0 +1,333 @@
+import { z } from "zod";
+import { company } from "@/content/company";
+import { completeWithFallback } from "@/lib/llm/router";
+import type { LlmMessage } from "@/lib/llm/types";
+import { addLeadNote, bookLeadSlot, createLead, getOpenSlots, pickOffers } from "@/lib/ghl/leads";
+import { checkZip, extractZip } from "@/lib/ghl/zip";
+import { leadInputSchema, type LeadInput, type Slot } from "@/lib/ghl/types";
+import { cleanName, regexExtract } from "./extract";
+import { detectGas, GAS_WARNING } from "./gas";
+import { greeting, type ChatMode } from "./greeting";
+import { buildMessages, type ChatMsg } from "./prompt";
+import {
+  MAX_INPUT,
+  MAX_TURNS,
+  applyUpdates,
+  computeStep,
+  hasContact,
+  initialState,
+  leadStateSchema,
+  nextField,
+  type LeadState,
+  type Step,
+} from "./state";
+
+export type Deps = {
+  /** Returns the raw model text. Replaced in tests. */
+  llm: (messages: LlmMessage[]) => Promise<string>;
+  leads: {
+    createLead: typeof createLead;
+    bookLeadSlot: typeof bookLeadSlot;
+    getOpenSlots: typeof getOpenSlots;
+    addLeadNote: typeof addLeadNote;
+  };
+};
+
+export const defaultDeps: Deps = {
+  llm: async (messages) => (await completeWithFallback(messages)).text,
+  leads: { createLead, bookLeadSlot, getOpenSlots, addLeadNote },
+};
+
+export type TurnInput = {
+  state?: unknown;
+  history?: ChatMsg[];
+  message: string;
+  mode: ChatMode;
+  slotStart?: string;
+  source?: LeadInput["source"];
+};
+
+export type TurnResult = {
+  reply: string;
+  state: LeadState;
+  step: Step;
+  slots?: Slot[];
+  chips?: string[];
+  done: boolean;
+};
+
+const llmSchema = z.object({
+  reply: z.string().max(800).default(""),
+  updates: z.unknown().optional(),
+  action: z.enum(["none", "check_zip", "get_slots", "book", "handoff"]).default("none"),
+});
+
+function parseLlm(text: string): z.infer<typeof llmSchema> | null {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = llmSchema.safeParse(JSON.parse(text.slice(start, end + 1)));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ask once, retry once with a stricter note, then give up (the scripted flow takes over). */
+async function askLlm(deps: Deps, messages: LlmMessage[]) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const msgs = attempt === 0 ? messages : [...messages, { role: "user" as const, content: "Return valid JSON only." }];
+      const parsed = parseLlm(await deps.llm(msgs));
+      if (parsed) return parsed;
+    } catch {
+      // try again, then fall back to the scripted reply
+    }
+  }
+  return null;
+}
+
+const ALLOWED_AMOUNTS = new Set(["89", "19"]);
+
+/** Keeps the model's acknowledgment short, free of questions and free of any price but the two we publish. */
+export function sanitizeReply(reply: string): string {
+  const amounts = [...reply.matchAll(/\$\s?([\d,]+(?:\.\d+)?)/g)].map((m) => m[1]);
+  if (amounts.some((a) => !ALLOWED_AMOUNTS.has(a))) return "";
+  const sentences = reply.replace(/\s+/g, " ").match(/[^.!?]+[.!?]*/g) ?? [];
+  return sentences
+    .map((s) => s.trim())
+    .filter((s) => s && !s.endsWith("?"))
+    .slice(0, 2)
+    .join(" ")
+    .slice(0, 300);
+}
+
+const HANDOFF_RE = /\b(human|real person|a person|someone|representative|speak (to|with)|talk to (a |an )?(person|agent|someone|human)|call me)\b/i;
+
+function matchSlot(offered: Slot[] | undefined, message: string, slotStart?: string): Slot | undefined {
+  if (!offered?.length) return undefined;
+  if (slotStart) return offered.find((s) => s.start === slotStart);
+  const m = message.trim().toLowerCase();
+  const byLabel = offered.find((s) => m.includes(s.label.toLowerCase()));
+  if (byLabel) return byLabel;
+  const n = m.match(/^(?:option |number |#)?([123])\.?$/)?.[1];
+  if (n) return offered[Number(n) - 1];
+  if (/\bfirst\b/.test(m)) return offered[0];
+  if (/\bsecond\b/.test(m)) return offered[1];
+  if (/\bthird\b/.test(m)) return offered[2];
+  return undefined;
+}
+
+function ask(state: LeadState, f: ReturnType<typeof nextField>): string {
+  switch (f) {
+    case "issue":
+      if (state.issue && !state.trade) return "Is this an HVAC problem (AC or heating) or a plumbing problem?";
+      return state.mode === "emergency"
+        ? "What is happening right now? Is it your AC or heating, or plumbing?"
+        : "What is going on, and is it your AC or heating, or plumbing?";
+    case "emergency":
+      return "Is this urgent, like active leaking or flooding, a sewage backup, no water, or no AC or heat in extreme weather?";
+    case "zip":
+      return "What is your ZIP code?";
+    case "name":
+      return "What is your first name?";
+    case "phone":
+      return "What is the best phone number to reach you?";
+    case "email":
+      return "And what is your email address?";
+    default:
+      return "";
+  }
+}
+
+const HINTS = {
+  phone: "That phone number doesn't look right.",
+  email: "That email address doesn't look right.",
+  zip: "I need a 5-digit ZIP code.",
+} as const;
+
+function chipsFor(state: LeadState): string[] {
+  const f = nextField(state);
+  if (f === "issue") return state.issue && !state.trade ? ["HVAC", "Plumbing"] : greeting(state.mode).chips;
+  if (f === "emergency") return ["Yes, it's urgent", "No, not urgent"];
+  return [];
+}
+
+function buildSummary(state: LeadState, history: ChatMsg[], message: string): string {
+  const lines = [...history, { role: "user" as const, content: message }]
+    .slice(-10)
+    .map((m) => `${m.role === "user" ? "Customer" : "Agent"}: ${m.content}`);
+  const flags = [
+    state.gas ? "GAS SMELL reported. Customer was told to leave the home and call 911 or the gas company." : "",
+    state.emergency ? "Marked EMERGENCY." : "",
+    state.handoff ? "Customer asked to speak with the team." : "",
+  ].filter(Boolean);
+  return [...flags, "Chat summary:", ...lines].join("\n").slice(0, 3900);
+}
+
+function toLead(state: LeadState, history: ChatMsg[], message: string, source: LeadInput["source"]): LeadInput | null {
+  const parsed = leadInputSchema.safeParse({
+    name: state.name,
+    phone: state.phone,
+    email: state.email,
+    zip: state.zip,
+    trade: state.trade ?? "general",
+    issue: state.issue ?? (state.handoff ? "Customer asked to speak with the team" : "Chat inquiry"),
+    emergency: !!state.emergency,
+    source,
+    summary: buildSummary(state, history, message),
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+const tradeLabel = (t?: string) => (t === "hvac" ? "HVAC" : t === "plumbing" ? "plumbing" : "service");
+
+export async function handleTurn(input: TurnInput, deps: Deps = defaultDeps): Promise<TurnResult> {
+  const parsedState = leadStateSchema.safeParse(input.state);
+  let state: LeadState = parsedState.success && input.state ? parsedState.data : initialState(input.mode);
+  const history = (input.history ?? []).slice(-6);
+  const message = input.message.trim().slice(0, MAX_INPUT);
+  const source = input.source ?? "website-chat";
+
+  if (state.turns >= MAX_TURNS) {
+    return {
+      reply: "We have reached the limit for this chat. Please use the booking form or the contact page and our team will help you.",
+      state,
+      step: state.step,
+      done: true,
+    };
+  }
+
+  state = { ...state, turns: state.turns + 1 };
+  const before = state;
+  const parts: string[] = [];
+
+  // 1. Safety rule: runs in code, before anything else.
+  const gasNow = detectGas(message);
+  const gasFirstTime = gasNow && !state.gas;
+  if (gasNow) state = { ...state, gas: true, emergency: true };
+
+  // 2. Cheap deterministic extraction (and slot choice).
+  const picked = matchSlot(state.offered, message, input.slotStart);
+  if (picked && !state.booked) state = { ...state, chosenSlot: picked.start };
+  state = regexExtract(state, message, nextField(state));
+  if (HANDOFF_RE.test(message) && !picked) state = { ...state, handoff: true };
+
+  // 3. The model reads the message and writes a short acknowledgment.
+  let llmReply = "";
+  if (!input.slotStart) {
+    const out = await askLlm(deps, buildMessages(state, history, message));
+    if (out) {
+      state = applyUpdates(state, out.updates);
+      if (out.action === "handoff") state = { ...state, handoff: true };
+      llmReply = sanitizeReply(out.reply);
+    }
+  }
+  // Fallback name capture when the model did not provide one.
+  if (!state.name && nextField(before) === "name") {
+    const n = cleanName(message);
+    if (n && !state.email && !state.phone) state = { ...state, name: n };
+  }
+
+  // 4. Business logic in TypeScript.
+  const zipInMessage = extractZip(message.replace(/\+?\d[\d\s().-]{9,}\d/g, " "));
+  if (state.inArea === false && zipInMessage && zipInMessage !== state.zip) {
+    state = { ...state, zip: zipInMessage, inArea: undefined };
+  }
+  if (state.zip && state.inArea === undefined) state = { ...state, inArea: checkZip(state.zip).inArea };
+
+  if (gasNow) {
+    parts.push(GAS_WARNING);
+    if (gasFirstTime) parts.push("When you are safe, I can get a technician booked for you.");
+  } else if (llmReply) {
+    parts.push(llmReply);
+  }
+
+  let slots: Slot[] | undefined;
+
+  if (state.inArea === false) {
+    parts.push(
+      `Thanks. ${state.zip} is outside our service area. We serve Dallas, Plano, Frisco, Irving and Arlington, so we cannot book this visit. If you gave me the wrong ZIP code, send the right one and I will check again.`,
+    );
+  } else {
+    if (state.inArea && hasContact(state) && !state.leadAttempted) {
+      const lead = toLead(state, history, message, source);
+      state = { ...state, leadAttempted: true };
+      if (lead) {
+        const r = await deps.leads.createLead(lead);
+        state = { ...state, contactId: r.contactId, opportunityId: r.opportunityId };
+      }
+    } else if (state.handoff && !before.handoff && state.contactId) {
+      await deps.leads.addLeadNote(state.contactId, "Customer asked to speak with the team. Please reach out.");
+    }
+
+    const f = nextField(state);
+    if (state.handoff && hasContact(state) && state.zip) {
+      parts.push(
+        `Thanks, ${state.name}. Our team will reach out to you soon${state.emergency ? ". I have marked this as urgent" : ""}.`,
+      );
+    } else if (f === "slot") {
+      const firstOffer = !state.offered?.length;
+      if (firstOffer) {
+        const offers = pickOffers(await deps.leads.getOpenSlots(7), !!state.emergency);
+        if (offers.length === 0) {
+          state = { ...state, handoff: true };
+          parts.push("I do not see open times right now. Our team will reach out to schedule your visit.");
+        } else {
+          state = { ...state, offered: offers };
+        }
+      }
+      if (state.offered?.length) {
+        slots = state.offered;
+        parts.push(
+          firstOffer
+            ? state.emergency
+              ? "Here are the soonest open times. Which one works for you?"
+              : "Here are the next open times. Which one works for you?"
+            : "Please pick one of these times so I can book it.",
+        );
+      }
+    } else if (f === null && state.chosenSlot && !state.booked && !state.handoff) {
+      const lead = toLead(state, history, message, source);
+      const result = lead
+        ? await deps.leads.bookLeadSlot({
+            lead,
+            contactId: state.contactId,
+            opportunityId: state.opportunityId,
+            slotStart: state.chosenSlot,
+          })
+        : { ok: false as const, slot: undefined };
+      const label = result.slot?.label ?? state.offered?.find((s) => s.start === state.chosenSlot)?.label ?? "your chosen time";
+      state = { ...state, booked: true };
+      parts.push(
+        [
+          `You are all set, ${state.name}. We have you down for ${label} (Central) for ${tradeLabel(state.trade)} service at ZIP ${state.zip}.`,
+          state.emergency ? "I have marked this as urgent." : "",
+          `${company.diagnostic}`,
+          "A technician will confirm your visit shortly.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+    } else if (f) {
+      const prevValue = f === "phone" ? before.phone : f === "email" ? before.email : f === "zip" ? before.zip : undefined;
+      const curValue = f === "phone" ? state.phone : f === "email" ? state.email : f === "zip" ? state.zip : undefined;
+      if ((f === "phone" || f === "email" || f === "zip") && prevValue === curValue && nextField(before) === f) {
+        parts.length = gasNow ? parts.length : 0;
+        parts.push(HINTS[f]);
+      }
+      parts.push(ask(state, f));
+    }
+  }
+
+  state = { ...state, step: computeStep(state) };
+  return {
+    reply: parts.join(" ").trim(),
+    state,
+    step: state.step,
+    slots,
+    chips: chipsFor(state),
+    done: state.step === "done",
+  };
+}

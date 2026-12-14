@@ -102,3 +102,11 @@ export async function bookLeadSlot(args: {
     return { ok: false };
   }
 }
+
+export async function addLeadNote(contactId: string, body: string): Promise<void> {
+  try {
+    await getGhl().addNote(contactId, body);
+  } catch (err) {
+    console.error("[leads] addNote failed", err instanceof Error ? err.message : err);
+  }
+}

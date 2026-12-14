@@ -1,0 +1,43 @@
+import { company } from "@/content/company";
+import type { LlmMessage } from "@/lib/llm/types";
+import { nextField, type LeadState } from "./state";
+
+export type ChatMsg = { role: "user" | "assistant"; content: string };
+
+export const SYSTEM_PROMPT = `You are the booking assistant for ${company.name}, a plumbing and HVAC company in Dallas-Fort Worth.
+Reply ONLY with JSON: {"reply": string, "updates": object, "action": "none"|"check_zip"|"get_slots"|"book"|"handoff"}.
+"reply": one short, friendly acknowledgment (1-2 sentences, plain English). Do NOT ask for the next detail; the app asks it.
+If the customer asked a question, answer it briefly using only the facts below, then stop.
+"updates": fields you can read from the customer's LAST message: issue (short text), trade ("hvac"|"plumbing"), emergency (true|false), zip (5 digits), name (first name), phone, email, handoff (true if they want a human).
+"action": "handoff" if the customer asks for a person; otherwise "none".
+Rules:
+- Never state any price except: "${company.diagnostic}"
+- Never promise an arrival time. Never diagnose with certainty; say "it could be..., the technician will check".
+- Do not talk about gas safety; the app handles it.
+- Stay on topic (HVAC, plumbing, booking). Politely decline anything else.
+Facts: hours ${company.hours}; chat is 24/7; same-day service when slots are open; repairs have a 1-year labor warranty; Comfort Club is $19/month; ${company.financing}`;
+
+export function buildMessages(state: LeadState, history: ChatMsg[], message: string): LlmMessage[] {
+  const view = {
+    mode: state.mode,
+    next: nextField(state),
+    issue: state.issue,
+    trade: state.trade,
+    emergency: state.emergency,
+    zip: state.zip,
+    inArea: state.inArea,
+    haveName: !!state.name,
+    havePhone: !!state.phone,
+    haveEmail: !!state.email,
+    handoff: state.handoff,
+    offeredSlots: state.offered?.map((s) => s.label),
+  };
+  const recent = history
+    .slice(-6)
+    .map((m) => `${m.role === "user" ? "Customer" : "Assistant"}: ${m.content}`)
+    .join("\n");
+  return [
+    { role: "system", content: SYSTEM_PROMPT },
+    { role: "user", content: `STATE: ${JSON.stringify(view)}\nRECENT:\n${recent || "(none)"}\nLAST CUSTOMER MESSAGE: ${message}` },
+  ];
+}
