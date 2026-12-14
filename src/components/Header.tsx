@@ -25,7 +25,7 @@ export function Header() {
             <PhoneIcon className="h-4 w-4 text-copper" />
             {company.phone}
           </ChatTrigger>
-          <Link href="/book" className={`${btnPrimary} hidden whitespace-nowrap sm:inline-flex`}>
+          <Link href="/book" className={`${btnPrimary} whitespace-nowrap max-sm:hidden`}>
             Book Online
           </Link>
           <details className="group relative xl:hidden">

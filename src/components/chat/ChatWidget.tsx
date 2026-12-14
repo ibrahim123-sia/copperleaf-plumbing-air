@@ -257,12 +257,12 @@ export function ChatWidget() {
               disabled={chat.done}
               placeholder={chat.done ? "This chat is complete" : "Type your message"}
               autoComplete="off"
-              className="min-h-11 flex-1 rounded-lg border border-line bg-white px-3 text-base"
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-line bg-white px-3 text-base"
             />
             <button
               type="submit"
               disabled={busy || chat.done || !text.trim()}
-              className="min-h-11 rounded-lg bg-copper px-4 font-semibold text-white hover:bg-copper-dark disabled:opacity-50"
+              className="min-h-11 shrink-0 rounded-lg bg-copper px-4 font-semibold text-white hover:bg-copper-dark disabled:opacity-50"
             >
               Send
             </button>
